@@ -3,44 +3,48 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Сбей Шахеды</title>
+<title>Сбей Шахеды — уровни и прокачка</title>
 <style>
   html, body { margin:0; height:100%; background:#0b1020; overflow:hidden; font-family:Arial,sans-serif; color:#eaf0ff; user-select:none; }
   canvas { display:block; width:100vw; height:100vh; cursor:crosshair; touch-action:none; }
-  #hud { position:fixed; top:10px; left:14px; right:14px; display:flex; justify-content:space-between; font-size:18px; font-weight:bold; pointer-events:none; text-shadow:0 0 6px #000; }
-  #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(5,8,18,.75); text-align:center; padding:20px; }
+  #hud { position:fixed; top:10px; left:14px; right:14px; display:flex; justify-content:space-between; gap:8px; font-size:17px; font-weight:bold; pointer-events:none; text-shadow:0 0 6px #000; }
+  #overlay { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(5,8,18,.82); text-align:center; padding:20px; overflow:auto; }
   #overlay.hidden { display:none; }
-  #overlay h1 { font-size:42px; margin:0 0 10px; color:#ff7a59; }
-  #overlay p { font-size:17px; max-width:480px; line-height:1.5; color:#c8d3f0; }
-  button { margin-top:18px; padding:14px 34px; font-size:20px; font-weight:bold; border:0; border-radius:12px; background:#ff7a59; color:#fff; cursor:pointer; }
+  #overlay h1 { font-size:40px; margin:0 0 10px; color:#ff7a59; }
+  #overlay p { font-size:16px; max-width:520px; line-height:1.5; color:#c8d3f0; margin:0 0 6px; }
+  #actions { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; max-width:640px; margin-top:18px; }
+  button { padding:13px 26px; font-size:19px; font-weight:bold; border:0; border-radius:12px; background:#ff7a59; color:#fff; cursor:pointer; }
+  button:hover { filter:brightness(1.12); }
+  button.small { font-size:14px; padding:10px 14px; background:#314164; }
+  button:disabled { opacity:.45; cursor:not-allowed; filter:none; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="hud"><span id="score">Счёт: 0</span><span id="wave">Волна: 1</span><span id="city">Здания: 6</span><span id="sound">🔊 M</span></div>
+<div id="hud"><span id="h1"></span><span id="h2"></span><span id="h3"></span><span id="h4"></span></div>
 <div id="overlay">
-  <h1 id="title">Сбей Шахеды</h1>
-  <p id="text">Шахеды летят на город. Кликни по небу, чтобы выпустить снаряд. Не дай им разрушить все здания.<br><br>Стрелки — прицел, пробел — огонь, P — пауза, M — звук.</p>
-  <button id="btn">Начать</button>
+  <h1 id="title"></h1>
+  <p id="text"></p>
+  <div id="actions"></div>
 </div>
 
 <script>
+'use strict';
+
+/* ================= ОСНОВА ================= */
 const canvas = document.getElementById("c");
 const ctx = canvas.getContext("2d");
 const overlay = document.getElementById("overlay");
-const btn = document.getElementById("btn");
 const titleEl = document.getElementById("title");
 const textEl = document.getElementById("text");
-const hudScore = document.getElementById("score");
-const hudWave = document.getElementById("wave");
-const hudCity = document.getElementById("city");
-const hudSound = document.getElementById("sound");
+const actionsEl = document.getElementById("actions");
+const hud = [document.getElementById("h1"), document.getElementById("h2"),
+             document.getElementById("h3"), document.getElementById("h4")];
 
-const W = 800, H = 500;
-const GROUND = H - 40;
+const W = 800, H = 500, GROUND = H - 40;
 const BATTERY = { x: W / 2, y: GROUND };
-
 let scale = 1, offX = 0, offY = 0;
+
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   canvas.width = window.innerWidth * dpr;
@@ -52,14 +56,22 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-/* ================= ЗВУК (синтез, без файлов) ================= */
-let audioCtx = null, master = null, noiseBuf = null, muted = false;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function normAngle(a) {
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+function toWorld(px, py) {
+  const dpr = window.devicePixelRatio || 1;
+  return { x: (px * dpr - offX) / scale, y: (py * dpr - offY) / scale };
+}
 
+/* ================= ЗВУК ================= */
+let audioCtx = null, master = null, noiseBuf = null, muted = false;
 function initAudio() {
-  if (audioCtx) {
-    if (audioCtx.state === "suspended") audioCtx.resume();
-    return;
-  }
+  if (audioCtx) { if (audioCtx.state === "suspended") audioCtx.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
   audioCtx = new AC();
@@ -71,256 +83,350 @@ function initAudio() {
   const data = noiseBuf.getChannelData(0);
   for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 }
-
 function tone(freq, dur, type = "square", vol = 0.2, slideTo = null, delay = 0) {
   if (!audioCtx) return;
   const t = audioCtx.currentTime + delay;
-  const o = audioCtx.createOscillator();
-  const g = audioCtx.createGain();
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
   o.type = type;
   o.frequency.setValueAtTime(freq, t);
   if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  o.connect(g);
-  g.connect(master);
-  o.start(t);
-  o.stop(t + dur + 0.05);
+  o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + dur + 0.05);
 }
-
 function noise(dur, vol, cutoff) {
   if (!audioCtx) return;
   const t = audioCtx.currentTime;
-  const src = audioCtx.createBufferSource();
-  src.buffer = noiseBuf;
-  const f = audioCtx.createBiquadFilter();
-  f.type = "lowpass";
-  f.frequency.value = cutoff;
+  const src = audioCtx.createBufferSource(); src.buffer = noiseBuf;
+  const f = audioCtx.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = cutoff;
   const g = audioCtx.createGain();
   g.gain.setValueAtTime(vol, t);
   g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  src.connect(f);
-  f.connect(g);
-  g.connect(master);
-  src.start(t, Math.random() * 0.5);
-  src.stop(t + dur);
+  src.connect(f); f.connect(g); g.connect(master);
+  src.start(t, Math.random() * 0.5); src.stop(t + dur);
 }
-
 const sfx = {
-  shot()   { tone(900, 0.15, "square", 0.07, 200); },
-  boom(big){ noise(big ? 0.7 : 0.4, big ? 0.6 : 0.35, big ? 1400 : 900); tone(90, 0.3, "sine", 0.3, 40); },
-  kill()   { tone(700, 0.12, "triangle", 0.2, 1400); },
-  hit()    { noise(0.8, 0.9, 300); tone(120, 0.5, "sine", 0.45, 40); },
-  wave()   { tone(440, 0.15, "triangle", 0.2); tone(660, 0.15, "triangle", 0.2, null, 0.15); tone(880, 0.3, "triangle", 0.2, null, 0.3); },
-  over()   { tone(300, 1.2, "sawtooth", 0.15, 60); noise(1.2, 0.3, 500); },
-  click()  { tone(600, 0.05, "sine", 0.1); }
+  shot() { tone(900, 0.15, "square", 0.07, 200); },
+  boom(big) { noise(big ? 0.7 : 0.4, big ? 0.6 : 0.35, big ? 1400 : 900); tone(90, 0.3, "sine", 0.3, 40); },
+  kill() { tone(700, 0.12, "triangle", 0.2, 1400); },
+  hit() { noise(0.8, 0.9, 300); tone(120, 0.5, "sine", 0.45, 40); },
+  hurt() { noise(0.35, 0.7, 700); tone(220, 0.3, "sawtooth", 0.2, 70); },
+  wave() { tone(440, 0.15, "triangle", 0.2); tone(660, 0.15, "triangle", 0.2, null, 0.15); tone(880, 0.3, "triangle", 0.2, null, 0.3); },
+  over() { tone(300, 1.2, "sawtooth", 0.15, 60); noise(1.2, 0.3, 500); },
+  click() { tone(600, 0.05, "sine", 0.1); }
 };
-
 function toggleMute() {
   muted = !muted;
   if (master) master.gain.value = muted ? 0 : 0.5;
-  hudSound.textContent = muted ? "🔇 M" : "🔊 M";
+  updateHud();
 }
 
-/* ================= ИГРА ================= */
-let state = "menu";
+/* ================= ПРОГРЕСС: УРОВНИ И ПРОКАЧКА ================= */
+const DEFAULT_PROFILE = { credits: 0, level: 1, up: { damage: 0, reload: 0, salvo: 0, armor: 0, speed: 0 } };
+const STORE_KEY = "shahedGameProfile";
+let profile = loadProfile();
+
+function loadProfile() {
+  const p = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
+  try {
+    const raw = localStorage.getItem(STORE_KEY);
+    if (raw) {
+      const s = JSON.parse(raw);
+      p.credits = Math.max(0, Number(s.credits) || 0);
+      p.level = Math.max(1, Number(s.level) || 1);
+      for (const k of Object.keys(p.up)) p.up[k] = Math.max(0, Number(s.up && s.up[k]) || 0);
+    }
+  } catch (e) {}
+  return p;
+}
+function saveProfile() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(profile)); } catch (e) {}
+}
+
+const UPGRADES = [
+  { key: "damage", name: "💥 Урон", desc: "больше радиус взрыва", base: 12, max: 8, scale: 1.5 },
+  { key: "reload", name: "⚡ Перезарядка", desc: "быстрее стрельба", base: 15, max: 8, scale: 1.5 },
+  { key: "salvo",  name: "🎯 Залп", desc: "+1 снаряд за выстрел", base: 35, max: 3, scale: 2.0 },
+  { key: "armor",  name: "🧱 Броня", desc: "+HP зданий и шахеда", base: 18, max: 8, scale: 1.6 },
+  { key: "speed",  name: "🚀 Скорость", desc: "быстрее твой шахед", base: 14, max: 8, scale: 1.5 }
+];
+function upCost(u) { return Math.round(u.base * Math.pow(u.scale, profile.up[u.key])); }
+
+/* ================= OVERLAY ================= */
+function setOverlay(title, text, actions) {
+  titleEl.textContent = title;
+  textEl.innerHTML = text;
+  actionsEl.innerHTML = "";
+  for (const a of actions) {
+    const b = document.createElement("button");
+    b.textContent = a.label;
+    if (a.small) b.className = "small";
+    if (a.disabled) b.disabled = true;
+    b.addEventListener("click", () => { initAudio(); sfx.click(); a.run(); });
+    actionsEl.appendChild(b);
+  }
+  overlay.classList.remove("hidden");
+}
+function hideOverlay() { overlay.classList.add("hidden"); }
+
+function showMenu() {
+  mode = "menu"; state = "menu"; playerDrone = null;
+  setOverlay("Сбей Шахеды",
+    `Уровень: <b>${profile.level}</b> • Кредиты: <b>${profile.credits}</b><br>` +
+    `Улучшений куплено: ${Object.values(profile.up).reduce((a, b) => a + b, 0)}<br><br>` +
+    `<b>Оборона:</b> клик / пробел — выстрел, стрелки — прицел, P — пауза.<br>` +
+    `<b>Атака:</b> ты запускаешь шахед и уводишь его от bots'ских снарядов.<br>` +
+    `Управление в атаке: мышь или стрелки, пробел — запуск, M — звук.`,
+    [
+      { label: "🛡 Оборона города", run: startDefense },
+      { label: "🚁 Запустить шахед", run: startAttack },
+      { label: "Сбросить прогресс", small: true, run: resetProgress }
+    ]);
+}
+function resetProgress() {
+  profile = JSON.parse(JSON.stringify(DEFAULT_PROFILE));
+  saveProfile();
+  sfx.click();
+  showMenu();
+}
+function showShop(title, text, onContinue) {
+  const actions = UPGRADES.map(u => {
+    const cost = upCost(u);
+    const maxed = profile.up[u.key] >= u.max;
+    return {
+      label: `${u.name} (${profile.up[u.key]}/${u.max}) — ${maxed ? "МАКС" : cost + " кр"}`,
+      small: true,
+      disabled: maxed || profile.credits < cost,
+      run: () => {
+        profile.credits -= cost;
+        profile.up[u.key]++;
+        saveProfile();
+        showShop(title, `Куплено: ${u.desc}.<br>Кредиты: <b>${profile.credits}</b>`, onContinue);
+      }
+    };
+  });
+  actions.push({ label: "Дальше →", run: onContinue });
+  setOverlay(title, text, actions);
+}
+
+/* ================= СОСТОЯНИЕ ИГРЫ ================= */
+let mode = "menu";   // menu | defense | attack
+let state = "menu";  // menu | play | pause | shop | result | over
 let drones = [], shells = [], explosions = [], buildings = [], particles = [];
-let score = 0, wave = 1, kills = 0, spawnTimer = 0, cooldown = 0;
+let enemyShells = [], samSites = [], playerDrone = null;
+let score = 0, wave = 1, kills = 0, spawnTimer = 0, cooldown = 0, gameTime = 0;
 let cross = { x: W / 2, y: H / 2 };
+let shake = 0, nextId = 1;
 const keys = {};
 let lastT = performance.now();
 
-// Звёзды: z — глубина (параллакс), tw — фаза мерцания
 const stars = Array.from({ length: 140 }, () => ({
-  x: Math.random() * W,
-  y: Math.random() * GROUND,
-  z: 0.2 + Math.random() * 0.8,
-  tw: Math.random() * Math.PI * 2
+  x: Math.random() * W, y: Math.random() * GROUND,
+  z: 0.2 + Math.random() * 0.8, tw: Math.random() * Math.PI * 2
 }));
 
-function makeBuildings() {
-  const list = [];
+function makeBuildings(side) {
+  const list = [], hp = 2 + profile.up.armor;
   for (let i = 0; i < 6; i++) {
-    list.push({ x: 40 + i * 125, w: 70, h: 60 + Math.random() * 50, hp: 3 });
+    const idx = side === "right" ? 5 - i : i;
+    list.push({ x: 40 + idx * 125, w: 70, h: 60 + Math.random() * 50, hp: hp, maxHp: hp });
   }
   return list;
 }
-
-function startGame() {
-  initAudio();
+function clearField() {
   drones = []; shells = []; explosions = []; particles = [];
-  buildings = makeBuildings();
-  score = 0; wave = 1; kills = 0; spawnTimer = 0; cooldown = 0;
+  enemyShells = []; samSites = []; playerDrone = null;
+  score = 0; kills = 0; cooldown = 0; gameTime = 0; shake = 0;
+  cross = { x: W / 2, y: H / 2 };
+}
+function startDefense() {
+  initAudio(); clearField();
+  mode = "defense";
+  buildings = makeBuildings("left");
+  wave = 1; spawnTimer = 1;
+  state = "play"; hideOverlay();
+}
+function startAttack() {
+  initAudio(); clearField();
+  mode = "attack";
+  buildings = makeBuildings("right");
+  const hp = 3 + profile.up.armor;
+  playerDrone = {
+    id: nextId++, x: 30, y: rand(80, 200), angle: 0,
+    speed: 120 + profile.up.speed * 12,
+    hp: hp, maxHp: hp, launched: false, invuln: 0, t: 0, trail: []
+  };
+  const sites = clamp(1 + Math.floor(profile.level / 2), 1, 4);
+  for (let i = 0; i < sites; i++)
+    samSites.push({ x: W - 90 - i * 110, y: GROUND, cd: rand(0.5, 2), aim: 0 });
+  cross = { x: W - 40, y: playerDrone.y };
   state = "play";
-  overlay.classList.add("hidden");
+  setOverlay("Атака: запуск шахеда",
+    `Уровень ${profile.level}. Твоя цель — долететь до правого края.<br>` +
+    `Бот будет пускать снаряды по тебе. Уворачивайся мышью или стрелками.<br>` +
+    `Прочность шахеда: <b>${hp}</b> • Скорость: <b>${Math.round(playerDrone.speed)}</b>`,
+    [{ label: "Запустить", run: launchDrone }]);
 }
-
-function endGame() {
-  state = "over";
-  sfx.over();
-  titleEl.textContent = "Город разрушен";
-  textEl.innerHTML = `Счёт: ${score}<br>Сбито шахедов: ${kills}<br>Волна: ${wave}`;
-  btn.textContent = "Ещё раз";
-  overlay.classList.remove("hidden");
+function launchDrone() {
+  if (mode !== "attack" || !playerDrone || playerDrone.launched) return;
+  playerDrone.launched = true;
+  hideOverlay();
+  sfx.wave();
 }
-
 function togglePause() {
   if (state === "play") {
     state = "pause";
-    titleEl.textContent = "Пауза";
-    textEl.textContent = "Нажми P, чтобы продолжить.";
-    btn.textContent = "Продолжить";
-    overlay.classList.remove("hidden");
+    setOverlay("Пауза", "Нажми P или кнопку, чтобы продолжить.", [
+      { label: "Продолжить", run: () => { state = "play"; hideOverlay(); } },
+      { label: "В меню", small: true, run: showMenu }
+    ]);
   } else if (state === "pause") {
-    state = "play";
-    overlay.classList.add("hidden");
+    state = "play"; hideOverlay();
   }
 }
 
-btn.addEventListener("click", () => {
-  initAudio();
-  sfx.click();
-  if (state === "pause") togglePause();
-  else startGame();
-});
-
-function toWorld(px, py) {
-  const dpr = window.devicePixelRatio || 1;
-  return { x: (px * dpr - offX) / scale, y: (py * dpr - offY) / scale };
-}
-
-function fire(tx, ty) {
-  if (state !== "play" || cooldown > 0) return;
-  cooldown = 0.35;
-  shells.push({ x: BATTERY.x, y: BATTERY.y, tx, ty, speed: 700 });
-  sfx.shot();
-}
-
-canvas.addEventListener("mousemove", e => {
-  const p = toWorld(e.clientX, e.clientY);
-  cross.x = p.x; cross.y = p.y;
-});
+/* ================= ВВОД ================= */
+canvas.addEventListener("mousemove", e => { const p = toWorld(e.clientX, e.clientY); cross.x = p.x; cross.y = p.y; });
 canvas.addEventListener("mousedown", e => {
   initAudio();
-  const p = toWorld(e.clientX, e.clientY);
-  cross.x = p.x; cross.y = p.y;
-  fire(p.x, p.y);
+  const p = toWorld(e.clientX, e.clientY); cross.x = p.x; cross.y = p.y;
+  if (mode === "defense") fire();
+  else if (mode === "attack") launchDrone();
 });
 canvas.addEventListener("touchstart", e => {
-  e.preventDefault();
-  initAudio();
-  const t = e.touches[0];
-  const p = toWorld(t.clientX, t.clientY);
+  e.preventDefault(); initAudio();
+  const t = e.touches[0], p = toWorld(t.clientX, t.clientY);
   cross.x = p.x; cross.y = p.y;
-  fire(p.x, p.y);
+  if (mode === "defense") fire();
+  else if (mode === "attack") launchDrone();
 }, { passive: false });
-
 window.addEventListener("keydown", e => {
   keys[e.code] = true;
-  if (e.code === "Space") { e.preventDefault(); fire(cross.x, cross.y); }
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (mode === "defense") fire();
+    else if (mode === "attack") launchDrone();
+  }
   if (e.code === "KeyP" || e.code === "Escape") togglePause();
   if (e.code === "KeyM") toggleMute();
 });
 window.addEventListener("keyup", e => { keys[e.code] = false; });
 
+function fire() {
+  if (state !== "play" || mode !== "defense" || cooldown > 0) return;
+  cooldown = Math.max(0.1, 0.35 - profile.up.reload * 0.03);
+  const n = 1 + profile.up.salvo;
+  for (let i = 0; i < n; i++) {
+    const spread = (i - (n - 1) / 2) * 14;
+    shells.push({ x: BATTERY.x, y: BATTERY.y, tx: cross.x + spread, ty: cross.y, speed: 700 });
+  }
+  sfx.shot();
+}
+
+/* ================= ОБНОВЛЕНИЕ ================= */
 function spawnDrone() {
   const alive = buildings.filter(b => b.hp > 0);
   const target = alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
   const tx = target ? target.x + target.w / 2 : W / 2;
-  const speed = 45 + wave * 6 + Math.random() * 10;
-  const x = W + 20;
-  const y = 30 + Math.random() * 120;
-  const dx = tx - x, dy = GROUND - y;
-  const len = Math.hypot(dx, dy);
-  drones.push({ x, y, vx: dx / len * speed, vy: dy / len * speed, hp: 1, smoke: 0 });
+  const x = W + 20, y = rand(30, 150);
+  const a = Math.atan2(GROUND - y, tx - x);
+  drones.push({
+    id: nextId++, x: x, y: y, a: a + rand(-0.1, 0.1), targetA: a,
+    turn: rand(0.2, 0.8), phase: rand(0, 6.28), smoke: 0,
+    speed: 45 + wave * 6 + profile.level * 2 + rand(0, 10),
+    hp: 1 + Math.floor((wave - 1) / 4)
+  });
 }
-
 function spawnParticles(x, y, count, color, power) {
   for (let i = 0; i < count; i++) {
-    const a = Math.random() * Math.PI * 2;
-    const v = (40 + Math.random() * 120) * power;
-    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0, max: 0.4 + Math.random() * 0.4, color });
+    const a = Math.random() * Math.PI * 2, v = (40 + Math.random() * 120) * power;
+    particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v,
+      life: 0, max: 0.4 + Math.random() * 0.4, color });
   }
 }
-
-function update(dt) {
-  // Звёзды: медленный дрейф, близкие быстрее
+function updateStars(dt) {
   for (const s of stars) {
-    s.x -= (8 + s.z * 30) * dt;
-    s.tw += dt * 2;
+    s.x -= (8 + s.z * 30) * dt; s.tw += dt * 2;
     if (s.x < 0) { s.x = W; s.y = Math.random() * GROUND; }
   }
+}
+function updateParticles(dt) {
+  for (const p of particles) {
+    p.life += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 150 * dt;
+  }
+  particles = particles.filter(p => p.life < p.max);
+}
+function updateExplosions(dt) {
+  let killed = 0;
+  for (const ex of explosions) {
+    ex.life += dt;
+    ex.r = Math.min(ex.max, ex.r + 300 * dt);
+    if (!ex.hit) ex.hit = {};
+    for (const d of drones) {
+      if (d.hp > 0 && !ex.hit[d.id] && Math.hypot(d.x - ex.x, d.y - ex.y) < ex.r + 8) {
+        ex.hit[d.id] = true;
+        d.hp--;
+        if (d.hp <= 0) {
+          score += 10 + profile.level; kills++;
+          spawnParticles(d.x, d.y, 22, "255,120,70", 1.4);
+          killed++;
+        }
+      }
+    }
+  }
+  if (killed) sfx.kill();
+  explosions = explosions.filter(ex => ex.life < 0.6);
+}
 
-  const sp = 350 * dt;
-  if (keys.ArrowLeft) cross.x -= sp;
-  if (keys.ArrowRight) cross.x += sp;
-  if (keys.ArrowUp) cross.y -= sp;
-  if (keys.ArrowDown) cross.y += sp;
-  cross.x = Math.max(0, Math.min(W, cross.x));
-  cross.y = Math.max(0, Math.min(GROUND, cross.y));
-
+function updateDefense(dt) {
   cooldown -= dt;
-
   spawnTimer -= dt;
   if (spawnTimer <= 0) {
     spawnDrone();
-    const interval = Math.max(0.7, 2.4 - wave * 0.15);
-    spawnTimer = interval * (0.6 + Math.random() * 0.8);
+    const interval = Math.max(0.55, 2.4 - wave * 0.12);
+    spawnTimer = interval * rand(0.6, 1.2);
   }
 
-  // Снаряды
   for (const s of shells) {
-    const dx = s.tx - s.x, dy = s.ty - s.y;
-    const d = Math.hypot(dx, dy);
-    const step = s.speed * dt;
+    const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy), step = s.speed * dt;
     if (d <= step) {
-      explosions.push({ x: s.tx, y: s.ty, r: 0, max: 55, life: 0 });
+      explosions.push({ x: s.tx, y: s.ty, r: 0, max: 55 + profile.up.damage * 9, life: 0 });
       spawnParticles(s.tx, s.ty, 14, "255,200,90", 1);
-      sfx.boom(true);
-      s.dead = true;
+      sfx.boom(true); s.dead = true;
     } else {
-      s.x += dx / d * step;
-      s.y += dy / d * step;
+      s.x += dx / d * step; s.y += dy / d * step;
     }
   }
   shells = shells.filter(s => !s.dead);
 
-  // Взрывы и поражение дронов
-  let killsThisFrame = 0;
-  for (const ex of explosions) {
-    ex.life += dt;
-    ex.r = Math.min(ex.max, ex.r + 300 * dt);
-    if (!ex.checked) {
-      for (const d of drones) {
-        if (d.hp > 0 && Math.hypot(d.x - ex.x, d.y - ex.y) < ex.r + 6) {
-          d.hp = 0;
-          score += 10;
-          kills++;
-          killsThisFrame++;
-          spawnParticles(d.x, d.y, 22, "255,120,70", 1.4);
-        }
-      }
-      ex.checked = ex.r >= ex.max;
-    }
-  }
-  if (killsThisFrame) sfx.kill();
-  explosions = explosions.filter(ex => ex.life < 0.6);
-
-  // Движение дронов
+  // Рандомное маневрирование: дрон меняет курс, добавляется колебание
   for (const d of drones) {
-    d.x += d.vx * dt;
-    d.y += d.vy * dt;
-    if (d.hp > 0) {
-      d.smoke -= dt;
-      if (d.smoke <= 0) {
-        d.smoke = 0.05;
-        particles.push({ x: d.x, y: d.y, vx: -d.vx * 0.1, vy: -10, life: 0, max: 0.8, color: "120,120,130" });
-      }
+    d.turn -= dt;
+    if (d.turn <= 0) {
+      d.turn = rand(0.4, 1.4);
+      const alive = buildings.filter(b => b.hp > 0);
+      const t = alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
+      const tx = t ? t.x + t.w / 2 : W / 2;
+      d.targetA = Math.atan2(GROUND - d.y, tx - d.x) + rand(-0.5, 0.5);
+    }
+    d.a += clamp(normAngle(d.targetA - d.a), -1.1 * dt, 1.1 * dt);
+    const wobble = Math.sin(gameTime * 3 + d.phase) * 0.22;
+    d.vx = Math.cos(d.a + wobble) * d.speed;
+    d.vy = Math.sin(d.a + wobble) * d.speed;
+    d.x += d.vx * dt; d.y += d.vy * dt;
+
+    d.smoke -= dt;
+    if (d.smoke <= 0) {
+      d.smoke = 0.05;
+      particles.push({ x: d.x, y: d.y, vx: -d.vx * 0.1, vy: -10,
+        life: 0, max: 0.8, color: "120,120,130" });
     }
     if (d.hp > 0 && (d.y >= GROUND - 10 || d.x < -20)) {
       d.hp = 0;
       if (d.x >= -20) {
-        const hit = buildings.filter(b => b.hp > 0).sort((a, c) => Math.abs(a.x - d.x) - Math.abs(c.x - d.x))[0];
+        const hit = buildings.filter(b => b.hp > 0)
+          .sort((a, c) => Math.abs(a.x - d.x) - Math.abs(c.x - d.x))[0];
         if (hit) { hit.hp--; sfx.hit(); }
         explosions.push({ x: d.x, y: GROUND - 10, r: 0, max: 40, life: 0 });
         spawnParticles(d.x, GROUND - 10, 18, "255,170,60", 1.2);
@@ -330,62 +436,142 @@ function update(dt) {
   }
   drones = drones.filter(d => d.hp > 0);
 
-  // Частицы
-  for (const p of particles) {
-    p.life += dt;
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-    p.vy += 150 * dt;
-  }
-  particles = particles.filter(p => p.life < p.max);
-
-  // Переход на новую волну
   if (kills >= wave * 8) {
-    wave++;
-    sfx.wave();
+    const reward = 25 + wave * 10;
+    profile.credits += reward; profile.level++; saveProfile(); sfx.wave();
+    state = "shop";
+    showShop(`Волна ${wave} отбита!`,
+      `Награда: <b>+${reward} кр</b> • Уровень повышен: <b>${profile.level}</b><br>` +
+      `Кредиты: <b>${profile.credits}</b>. Купи улучшение или продолжай.`,
+      () => {
+        wave++; spawnTimer = 1; state = "play"; hideOverlay();
+        for (const b of buildings) if (b.hp > 0) b.hp = Math.min(b.maxHp, b.hp + 1);
+      });
+    return;
   }
 
-  const alive = buildings.filter(b => b.hp > 0).length;
-  hudScore.textContent = "Счёт: " + score;
-  hudWave.textContent = "Волна: " + wave;
-  hudCity.textContent = "Здания: " + alive;
-  if (alive === 0) endGame();
+  if (buildings.filter(b => b.hp > 0).length === 0) {
+    state = "over"; sfx.over();
+    setOverlay("Город разрушен",
+      `Счёт: ${score} • Сбито: ${kills} • Волна: ${wave}<br>Уровень: ${profile.level}`,
+      [{ label: "Ещё раз", run: startDefense }, { label: "В меню", small: true, run: showMenu }]);
+  }
 }
 
+function updateAttack(dt) {
+  const d = playerDrone;
+  if (!d.launched) return;
+  d.invuln = Math.max(0, d.invuln - dt);
+  d.t += dt;
+
+  // Управление: цель — курсор/стрелки, плюс случайный "ветер"
+  let desired = Math.atan2(cross.y - d.y, cross.x - d.x);
+  desired += Math.sin(d.t * 2.3) * 0.12 + rand(-0.05, 0.05);
+  d.a = (d.a === undefined) ? d.angle : d.a;
+  d.a += clamp(normAngle(desired - d.a), -2.4 * dt, 2.4 * dt);
+  d.angle = d.a;
+  d.vx = Math.cos(d.angle) * d.speed;
+  d.vy = Math.sin(d.angle) * d.speed;
+  d.x += d.vx * dt; d.y += d.vy * dt;
+  if (d.y < 20) { d.y = 20; d.angle = Math.abs(d.angle); d.a = d.angle; }
+  if (d.y > GROUND - 18) { d.y = GROUND - 18; d.angle = -Math.abs(d.angle); d.a = d.angle; }
+  d.trail.push({ x: d.x, y: d.y, life: 0 });
+  if (d.trail.length > 45) d.trail.shift();
+  for (const t of d.trail) t.life += dt;
+
+  // Бот: Predictive aim + случайная ошибка, которая уменьшается с уровнем
+  for (const site of samSites) {
+    site.cd -= dt;
+    const dist = Math.hypot(d.x - site.x, d.y - (site.y - 14));
+    site.aim = Math.atan2(d.y - (site.y - 14), d.x - site.x);
+    if (site.cd <= 0 && dist < 430) {
+      const lead = dist / 380;
+      const err = Math.max(6, 60 - profile.level * 5);
+      const tx = d.x + d.vx * lead + rand(-err, err);
+      const ty = d.y + d.vy * lead + rand(-err, err);
+      enemyShells.push({ x: site.x, y: site.y - 14, tx, ty, speed: 380, life: 0, dead: false });
+      site.cd = Math.max(0.5, 2.0 - profile.level * 0.12) + rand(0, 0.4);
+      sfx.shot();
+    }
+  }
+  for (const s of enemyShells) {
+    const dx = s.tx - s.x, dy = s.ty - s.y, dist = Math.hypot(dx, dy) || 1;
+    const step = s.speed * dt;
+    if (dist <= step) { s.dead = true; explosions.push({ x: s.x, y: s.y, r: 0, max: 24, life: 0 }); continue; }
+    s.x += dx / dist * step; s.y += dy / dist * step; s.life += dt;
+    if (d.invuln <= 0 && Math.hypot(d.x - s.x, d.y - s.y) < 16) {
+      d.hp--; d.invuln = 0.8; shake = 9; s.dead = true;
+      explosions.push({ x: s.x, y: s.y, r: 0, max: 26, life: 0 });
+      spawnParticles(s.x, s.y, 20, "255,120,70", 1.3);
+      sfx.hurt();
+    }
+    if (s.life > 3 || s.x < -20 || s.y > H + 20) s.dead = true;
+  }
+  enemyShells = enemyShells.filter(s => !s.dead);
+
+  if (d.hp <= 0) {
+    state = "over"; shake = 14; sfx.over();
+    spawnParticles(d.x, d.y, 40, "255,150,60", 2);
+    setOverlay("Шахед сбит ботом",
+      `Долетел до x = ${Math.round(d.x)} из ${W}.<br>Уровень: ${profile.level} • Кредиты: ${profile.credits}`,
+      [{ label: "Ещё раз", run: startAttack }, { label: "В меню", small: true, run: showMenu }]);
+  } else if (d.x >= W - 12) {
+    const reward = 60 + profile.level * 20 + d.hp * 5;
+    profile.credits += reward; profile.level++; saveProfile(); sfx.wave();
+    state = "result";
+    setOverlay("Цель достигнута!",
+      `Шахед прорвал оборону. Награда: <b>+${reward} кр</b><br>` +
+      `Новый уровень: <b>${profile.level}</b> • Кредиты: <b>${profile.credits}</b>`,
+      [
+        { label: "Следующий уровень", run: startAttack },
+        { label: "Магазин улучшений", small: true, run: () => showShop("Магазин", `Кредиты: <b>${profile.credits}</b>`, startAttack) },
+        { label: "В меню", small: true, run: showMenu }
+      ]);
+  }
+}
+
+function updateHud() {
+  if (mode === "defense") {
+    hud[0].textContent = "Счёт: " + score;
+    hud[1].textContent = "Волна: " + wave + " • Ур: " + profile.level;
+    hud[2].textContent = "Здания: " + buildings.filter(b => b.hp > 0).length;
+  } else if (mode === "attack") {
+    const d = playerDrone;
+    hud[0].textContent = "Шахед: " + (d ? d.hp + "/" + d.maxHp : "—");
+    hud[1].textContent = "Ур: " + profile.level + " • Кредиты: " + profile.credits;
+    hud[2].textContent = "Дистанция: " + (d ? Math.round(clamp(d.x, 0, W)) + "/" + W : "—");
+  } else {
+    hud[0].textContent = "Ур: " + profile.level;
+    hud[1].textContent = "Кредиты: " + profile.credits;
+    hud[2].textContent = "Выбери режим";
+  }
+  hud[3].textContent = muted ? "🔇 M" : "🔊 M";
+}
+
+/* ================= ОТРИСОВКА ================= */
 function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.setTransform(scale, 0, 0, scale, offX, offY);
+  const sx = shake ? rand(-shake, shake) : 0, sy = shake ? rand(-shake, shake) : 0;
+  ctx.setTransform(scale, 0, 0, scale, offX + sx * scale, offY + sy * scale);
 
-  // Небо
   const g = ctx.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, "#070b18");
-  g.addColorStop(1, "#243457");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, H);
+  g.addColorStop(0, "#070b18"); g.addColorStop(1, "#243457");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
 
-  // Звёзды
   for (const s of stars) {
     const bright = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(s.tw)) * s.z;
     ctx.fillStyle = `rgba(230,240,255,${bright})`;
-    const r = 0.5 + s.z * 1.1;
-    ctx.beginPath();
-    ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(s.x, s.y, 0.5 + s.z * 1.1, 0, Math.PI * 2); ctx.fill();
   }
 
-  // Земля
-  ctx.fillStyle = "#1a2a1f";
-  ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.fillStyle = "#1a2a1f"; ctx.fillRect(0, GROUND, W, H - GROUND);
 
-  // Здания
   for (const b of buildings) {
     if (b.hp <= 0) {
-      ctx.fillStyle = "#3a2b20";
-      ctx.fillRect(b.x, GROUND - 8, b.w, 8);
-      continue;
+      ctx.fillStyle = "#3a2b20"; ctx.fillRect(b.x, GROUND - 8, b.w, 8); continue;
     }
-    ctx.fillStyle = b.hp === 3 ? "#5b6b8a" : b.hp === 2 ? "#6a5d6a" : "#7a5a4a";
+    ctx.fillStyle = b.hp >= b.maxHp ? "#5b6b8a" : b.hp >= b.maxHp - 1 ? "#6a5d6a" : "#7a5a4a";
     ctx.fillRect(b.x, GROUND - b.h, b.w, b.h);
     ctx.fillStyle = "#ffd77a";
     for (let wx = b.x + 8; wx < b.x + b.w - 10; wx += 14)
@@ -393,81 +579,117 @@ function draw() {
         ctx.fillRect(wx, wy, 5, 7);
   }
 
-  // Батарея
-  ctx.fillStyle = "#2d3a2d";
-  ctx.beginPath();
-  ctx.moveTo(BATTERY.x - 22, GROUND);
-  ctx.lineTo(BATTERY.x, GROUND - 16);
-  ctx.lineTo(BATTERY.x + 22, GROUND);
-  ctx.fill();
-
-  // Шахеды
-  for (const d of drones) {
-    const ang = Math.atan2(d.vy, d.vx);
-    ctx.save();
-    ctx.translate(d.x, d.y);
-    ctx.rotate(ang);
-    ctx.fillStyle = "#333";
-    ctx.fillRect(-14, -3, 28, 6);
-    ctx.fillStyle = "#555";
-    ctx.fillRect(-4, -12, 8, 24);
-    ctx.fillStyle = "#ff7a59";
-    ctx.fillRect(-16, -2, 3, 4);
-    ctx.restore();
+  if (mode === "defense") {
+    ctx.fillStyle = "#2d3a2d";
+    ctx.beginPath(); ctx.moveTo(BATTERY.x - 22, GROUND);
+    ctx.lineTo(BATTERY.x, GROUND - 16); ctx.lineTo(BATTERY.x + 22, GROUND); ctx.fill();
   }
 
-  // Частицы (дым и искры)
+  if (mode === "attack") {
+    // Цель и ЗУР-ы бота
+    ctx.strokeStyle = "rgba(120,255,160,.75)"; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(W - 6, 0); ctx.lineTo(W - 6, GROUND); ctx.stroke();
+    ctx.fillStyle = "#8affa0"; ctx.font = "bold 13px Arial";
+    ctx.fillText("ЦЕЛЬ", W - 48, 22);
+
+    for (const site of samSites) {
+      ctx.fillStyle = "#26364f"; ctx.fillRect(site.x - 16, GROUND - 12, 32, 12);
+      ctx.save(); ctx.translate(site.x, GROUND - 12); ctx.rotate(site.aim || 0);
+      ctx.fillStyle = "#93a4c4"; ctx.fillRect(0, -3, 26, 6); ctx.restore();
+    }
+    const d = playerDrone;
+    if (d) {
+      ctx.strokeStyle = "rgba(255,140,80,.35)"; ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < d.trail.length; i++) {
+        const t = d.trail[i];
+        if (i === 0) ctx.moveTo(t.x, t.y); else ctx.lineTo(t.x, t.y);
+      }
+      ctx.stroke();
+      if (d.invuln > 0 && Math.floor(gameTime * 20) % 2 === 0) ctx.globalAlpha = 0.35;
+      ctx.save(); ctx.translate(d.x, d.y); ctx.rotate(d.angle);
+      ctx.fillStyle = "#333"; ctx.fillRect(-14, -3, 28, 6);
+      ctx.fillStyle = "#555"; ctx.fillRect(-4, -12, 8, 24);
+      ctx.fillStyle = "#ff7a59"; ctx.fillRect(-16, -2, 3, 4);
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "rgba(255,255,255,.8)"; ctx.font = "12px Arial";
+      ctx.fillText("HP " + d.hp, d.x - 12, d.y - 18);
+    }
+    ctx.strokeStyle = "rgba(255,90,90,.9)"; ctx.lineWidth = 2;
+    for (const s of enemyShells) {
+      ctx.beginPath(); ctx.arc(s.x, s.y, 3, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  if (mode === "defense") {
+    for (const dd of drones) {
+      const ang = Math.atan2(dd.vy || 0, dd.vx || -1);
+      ctx.save(); ctx.translate(dd.x, dd.y); ctx.rotate(ang);
+      ctx.fillStyle = "#333"; ctx.fillRect(-14, -3, 28, 6);
+      ctx.fillStyle = "#555"; ctx.fillRect(-4, -12, 8, 24);
+      ctx.fillStyle = "#ff7a59"; ctx.fillRect(-16, -2, 3, 4);
+      ctx.restore();
+    }
+    ctx.strokeStyle = "#ffe08a"; ctx.lineWidth = 2;
+    for (const s of shells) {
+      const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy) || 1;
+      ctx.beginPath(); ctx.moveTo(s.x - dx / d * 25, s.y - dy / d * 25); ctx.lineTo(s.x, s.y); ctx.stroke();
+    }
+  }
+
   for (const p of particles) {
     const a = Math.max(0, 1 - p.life / p.max);
     ctx.fillStyle = `rgba(${p.color},${a})`;
     ctx.fillRect(p.x - 1.5, p.y - 1.5, 3, 3);
   }
-
-  // Трассы
-  ctx.strokeStyle = "#ffe08a";
-  ctx.lineWidth = 2;
-  for (const s of shells) {
-    const dx = s.tx - s.x, dy = s.ty - s.y, d = Math.hypot(dx, dy) || 1;
-    ctx.beginPath();
-    ctx.moveTo(s.x - dx / d * 25, s.y - dy / d * 25);
-    ctx.lineTo(s.x, s.y);
-    ctx.stroke();
-  }
-
-  // Взрывы
   for (const ex of explosions) {
     const a = Math.max(0, 1 - ex.life / 0.6);
-    ctx.beginPath();
-    ctx.arc(ex.x, ex.y, ex.r, 0, Math.PI * 2);
-    ctx.fillStyle = `rgba(255,170,60,${a * 0.6})`;
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(ex.x, ex.y, ex.r, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255,170,60,${a * 0.6})`; ctx.fill();
   }
 
-  // Прицел
-  ctx.strokeStyle = "rgba(255,255,255,.8)";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(cross.x, cross.y, 12, 0, Math.PI * 2);
-  ctx.moveTo(cross.x - 18, cross.y); ctx.lineTo(cross.x - 6, cross.y);
-  ctx.moveTo(cross.x + 6, cross.y); ctx.lineTo(cross.x + 18, cross.y);
-  ctx.moveTo(cross.x, cross.y - 18); ctx.lineTo(cross.x, cross.y - 6);
-  ctx.moveTo(cross.x, cross.y + 6); ctx.lineTo(cross.x, cross.y + 18);
-  ctx.stroke();
+  if (mode === "defense") {
+    ctx.strokeStyle = "rgba(255,255,255,.8)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cross.x, cross.y, 12, 0, Math.PI * 2);
+    ctx.moveTo(cross.x - 18, cross.y); ctx.lineTo(cross.x - 6, cross.y);
+    ctx.moveTo(cross.x + 6, cross.y); ctx.lineTo(cross.x + 18, cross.y);
+    ctx.moveTo(cross.x, cross.y - 18); ctx.lineTo(cross.x, cross.y - 6);
+    ctx.moveTo(cross.x, cross.y + 6); ctx.lineTo(cross.x, cross.y + 18);
+    ctx.stroke();
+  } else if (mode === "attack") {
+    ctx.strokeStyle = "rgba(160,255,180,.6)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cross.x, cross.y, 9, 0, Math.PI * 2); ctx.stroke();
+  }
 }
 
+/* ================= ЦИКЛ ================= */
 function loop(now) {
   const dt = Math.min(0.05, Math.max(0, (now - lastT) / 1000));
   lastT = now;
-  if (state === "play") update(dt);
-  else {
-    // В меню и паузе звёзды всё равно плывут
-    for (const s of stars) { s.x -= (8 + s.z * 30) * dt; s.tw += dt * 2; if (s.x < 0) { s.x = W; s.y = Math.random() * GROUND; } }
+  updateStars(dt);
+  if (shake > 0) shake = Math.max(0, shake - 30 * dt);
+
+  if (state === "play") {
+    gameTime += dt;
+    const sp = 350 * dt;
+    if (keys.ArrowLeft || keys.KeyA) cross.x -= sp;
+    if (keys.ArrowRight || keys.KeyD) cross.x += sp;
+    if (keys.ArrowUp || keys.KeyW) cross.y -= sp;
+    if (keys.ArrowDown || keys.KeyS) cross.y += sp;
+    cross.x = clamp(cross.x, 0, W); cross.y = clamp(cross.y, 0, GROUND);
+
+    if (mode === "defense") updateDefense(dt);
+    else if (mode === "attack") updateAttack(dt);
   }
+  updateExplosions(dt);
+  updateParticles(dt);
+  updateHud();
   draw();
   requestAnimationFrame(loop);
 }
 
-buildings = makeBuildings();
+showMenu();
 requestAnimationFrame(loop);
 </script>
 </body>
