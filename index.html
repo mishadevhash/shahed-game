@@ -325,18 +325,22 @@ function fire() {
 }
 
 /* ================= ОБНОВЛЕНИЕ ================= */
-function spawnDrone() {
+function pickTarget(d) {
   const alive = buildings.filter(b => b.hp > 0);
-  const target = alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
-  const tx = target ? target.x + target.w / 2 : W / 2;
+  d.target = alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
+  d.targetX = d.target ? d.target.x + d.target.w / 2 : W / 2;
+}
+function spawnDrone() {
   const x = W + 20, y = rand(30, 150);
-  const a = Math.atan2(GROUND - y, tx - x);
-  drones.push({
-    id: nextId++, x: x, y: y, a: a + rand(-0.1, 0.1), targetA: a,
-    turn: rand(0.2, 0.8), phase: rand(0, 6.28), smoke: 0,
-    speed: 45 + wave * 6 + profile.level * 2 + rand(0, 10),
-    hp: 1 + Math.floor((wave - 1) / 4)
-  });
+  const d = {
+    id: nextId++, x: x, y: y, a: Math.PI, targetA: Math.PI,
+    turn: rand(0.2, 0.6), phase: rand(0, 6.28), smoke: 0,
+    speed: 55 + wave * 7 + profile.level * 3 + rand(0, 10),
+    hp: 1 + Math.floor((wave - 1) / 3)
+  };
+  pickTarget(d);
+  d.a = d.targetA = Math.atan2(GROUND - y, d.targetX - x);
+  drones.push(d);
 }
 function spawnParticles(x, y, count, color, power) {
   for (let i = 0; i < count; i++) {
@@ -400,7 +404,9 @@ function updateDefense(dt) {
   spawnTimer -= dt;
   if (spawnTimer <= 0) {
     spawnDrone();
-    const interval = Math.max(0.55, 2.4 - wave * 0.12);
+    // С 5-й волны за один залп вылетают сразу два шахеда
+    if (wave >= 5) spawnDrone();
+    const interval = Math.max(0.45, 2.2 - wave * 0.13);
     spawnTimer = interval * rand(0.6, 1.2);
   }
 
@@ -416,18 +422,16 @@ function updateDefense(dt) {
   }
   shells = shells.filter(s => !s.dead);
 
-  // Рандомное маневрирование: дрон меняет курс, добавляется колебание
+  // Каждый шахед летит в случайное здание и точно доводит курс до цели
   for (const d of drones) {
     d.turn -= dt;
+    if (!d.target || d.target.hp <= 0) pickTarget(d);  // здание уничтожено — выбираем другое
     if (d.turn <= 0) {
-      d.turn = rand(0.4, 1.4);
-      const alive = buildings.filter(b => b.hp > 0);
-      const t = alive.length ? alive[Math.floor(Math.random() * alive.length)] : null;
-      const tx = t ? t.x + t.w / 2 : W / 2;
-      d.targetA = Math.atan2(GROUND - d.y, tx - d.x) + rand(-0.5, 0.5);
+      d.turn = rand(0.5, 1.1);
+      d.targetA = Math.atan2(GROUND - d.y, d.targetX - d.x) + rand(-0.07, 0.07);
     }
-    d.a += clamp(normAngle(d.targetA - d.a), -1.1 * dt, 1.1 * dt);
-    const wobble = Math.sin(gameTime * 3 + d.phase) * 0.22;
+    d.a += clamp(normAngle(d.targetA - d.a), -1.8 * dt, 1.8 * dt);
+    const wobble = Math.sin(gameTime * 4 + d.phase) * 0.07;
     d.vx = Math.cos(d.a + wobble) * d.speed;
     d.vy = Math.sin(d.a + wobble) * d.speed;
     d.x += d.vx * dt; d.y += d.vy * dt;
