@@ -345,6 +345,14 @@ function spawnParticles(x, y, count, color, power) {
       life: 0, max: 0.4 + Math.random() * 0.4, color });
   }
 }
+function hurtPlayer(x, y) {
+  const d = playerDrone;
+  if (!d || !d.launched || d.invuln > 0 || state !== "play") return;
+  d.hp--; d.invuln = 0.8; shake = 9;
+  explosions.push({ x, y, r: 0, max: 30, life: 0, enemy: true });
+  spawnParticles(x, y, 20, "255,120,70", 1.3);
+  sfx.hurt();
+}
 function updateStars(dt) {
   for (const s of stars) {
     s.x -= (8 + s.z * 30) * dt; s.tw += dt * 2;
@@ -359,7 +367,7 @@ function updateParticles(dt) {
 }
 function updateExplosions(dt) {
   let killed = 0;
-  for (const ex of explosions) {
+  for (const ex of explosions.slice()) {
     ex.life += dt;
     ex.r = Math.min(ex.max, ex.r + 300 * dt);
     if (!ex.hit) ex.hit = {};
@@ -369,10 +377,18 @@ function updateExplosions(dt) {
         d.hp--;
         if (d.hp <= 0) {
           score += 10 + profile.level; kills++;
-          spawnParticles(d.x, d.y, 22, "255,120,70", 1.4);
+          explosions.push({ x: d.x, y: d.y, r: 0, max: 36, life: 0 });
+          spawnParticles(d.x, d.y, 26, "255,120,70", 1.5);
+          sfx.boom(false);
           killed++;
         }
       }
+    }
+    // Снаряд бота взрывается рядом с твоим шахедом -> урон
+    if (ex.enemy && !ex.hitPlayer && playerDrone && playerDrone.launched && state === "play" &&
+        Math.hypot(playerDrone.x - ex.x, playerDrone.y - ex.y) < ex.r + 14) {
+      ex.hitPlayer = true;
+      hurtPlayer(ex.x, ex.y);
     }
   }
   if (killed) sfx.kill();
@@ -486,7 +502,7 @@ function updateAttack(dt) {
     site.aim = Math.atan2(d.y - (site.y - 14), d.x - site.x);
     if (site.cd <= 0 && dist < 430) {
       const lead = dist / 380;
-      const err = Math.max(6, 60 - profile.level * 5);
+      const err = Math.max(4, 34 - profile.level * 3);
       const tx = d.x + d.vx * lead + rand(-err, err);
       const ty = d.y + d.vy * lead + rand(-err, err);
       enemyShells.push({ x: site.x, y: site.y - 14, tx, ty, speed: 380, life: 0, dead: false });
@@ -499,22 +515,28 @@ function updateAttack(dt) {
     const step = s.speed * dt;
     if (dist <= step) { s.dead = true; explosions.push({ x: s.x, y: s.y, r: 0, max: 24, life: 0 }); continue; }
     s.x += dx / dist * step; s.y += dy / dist * step; s.life += dt;
-    if (d.invuln <= 0 && Math.hypot(d.x - s.x, d.y - s.y) < 16) {
-      d.hp--; d.invuln = 0.8; shake = 9; s.dead = true;
-      explosions.push({ x: s.x, y: s.y, r: 0, max: 26, life: 0 });
-      spawnParticles(s.x, s.y, 20, "255,120,70", 1.3);
-      sfx.hurt();
+    if (Math.hypot(d.x - s.x, d.y - s.y) < 20) {
+      hurtPlayer(s.x, s.y);
+      s.dead = true;
     }
     if (s.life > 3 || s.x < -20 || s.y > H + 20) s.dead = true;
   }
   enemyShells = enemyShells.filter(s => !s.dead);
 
   if (d.hp <= 0) {
-    state = "over"; shake = 14; sfx.over();
-    spawnParticles(d.x, d.y, 40, "255,150,60", 2);
-    setOverlay("Шахед сбит ботом",
-      `Долетел до x = ${Math.round(d.x)} из ${W}.<br>Уровень: ${profile.level} • Кредиты: ${profile.credits}`,
-      [{ label: "Ещё раз", run: startAttack }, { label: "В меню", small: true, run: showMenu }]);
+    const deadX = Math.round(d.x);
+    state = "dying"; shake = 18; sfx.over();
+    explosions.push({ x: d.x, y: d.y, r: 0, max: 75, life: 0 });
+    spawnParticles(d.x, d.y, 55, "255,150,60", 2.2);
+    sfx.boom(true);
+    // Даём взрыву проиграть, прежде чем покажется окно результата
+    setTimeout(() => {
+      if (state !== "dying") return;
+      state = "over";
+      setOverlay("Шахед сбит ботом",
+        `Долетел до x = ${deadX} из ${W}.<br>Уровень: ${profile.level} • Кредиты: ${profile.credits}`,
+        [{ label: "Ещё раз", run: startAttack }, { label: "В меню", small: true, run: showMenu }]);
+    }, 800);
   } else if (d.x >= W - 12) {
     const reward = 60 + profile.level * 20 + d.hp * 5;
     profile.credits += reward; profile.level++; saveProfile(); sfx.wave();
